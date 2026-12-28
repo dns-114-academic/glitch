@@ -1,0 +1,22 @@
+ALGO portees
+VARGLOB DEBUT
+  Entier x;
+VARGLOB FIN
+
+PROCEDURE p ENTR Entier a, Reel a
+DEBUT
+  VAR Booleen y;
+  y : vrai;
+FIN
+
+PROCEDURE p ENTR
+DEBUT
+  AFFICHE_CHAINE("doublon");
+FIN
+
+GLITCH DEBUT
+  VAR Chaine x;
+  x : "masque la globale : autorisé";
+  y : faux;
+  AFFICHE_ENTIER(x);
+FIN

@@ -1,0 +1,55 @@
+ALGO calculs
+VARGLOB DEBUT
+  Entier compteur;
+VARGLOB FIN
+
+FONCTION carre ENTR Entier x SORTIE Entier
+DEBUT
+  RETOURNER x * x
+FIN
+
+FONCTION moyenne ENTR Reel a, Reel b SORTIE Reel
+DEBUT
+  VAR Reel s;
+  s : a + b;
+  RETOURNER s / 2
+FIN
+
+PROCEDURE saluer ENTR Chaine nom
+DEBUT
+  AFFICHE_CHAINE("Bonjour ");
+  AFFICHE_CHAINE(nom);
+FIN
+
+GLITCH DEBUT
+  VAR Entier i, n;
+  VAR Reel m;
+  VAR Booleen fini;
+  VAR Chaine nom;
+
+  compteur : 0;
+  LIRE_ENTIER(n);
+  LIRE_CHAINE(nom);
+  saluer(nom);
+
+  POUR i DE 1 A n FAIRE
+    compteur : compteur + carre(i);
+  FIN
+
+  m : moyenne(compteur, 2.5);
+  AFFICHE_REEL(m);
+
+  fini : NON (compteur < 10) ET vrai;
+  SI fini OU n == 0 ALORS
+    AFFICHE_BOOLEEN(fini);
+  SINON
+    AFFICHE_ENTIER(compteur mod 3);
+  FIN
+
+  TANTQUE n > 0 FAIRE
+    n : n - 1;
+  FIN
+
+  m : -m;
+  i : 10 div 3;
+FIN

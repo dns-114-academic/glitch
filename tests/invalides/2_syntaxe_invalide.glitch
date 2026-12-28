@@ -1,0 +1,9 @@
+ALGO fonction
+
+FONCTION carre ENTR Entier x SORTIE Entier
+DEBUT
+  AFFICHE_ENTIER(x * x);
+FIN
+
+GLITCH DEBUT
+FIN

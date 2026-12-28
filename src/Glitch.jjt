@@ -1,0 +1,478 @@
+/**
+ * Fichier     : Glitch.jjt
+ * Description : Analyseur syntaxique du langage Glitch, avec construction
+ *               de l'arbre syntaxique (JJTree). Version SYNTAXIQUE SEULE :
+ *               aucun contrôle de types, de déclarations ni de portées.
+ *
+ * Utilisation : voir README.md (jjtree -> javacc -> javac, tout dans build/,
+ *     puis « java -cp build Glitch programme.glitch »).
+ *     Sans argument, le programme est lu sur l'entrée standard.
+ *
+ *
+ * ---------------------------------------------------------------------------
+ * GRAMMAIRE
+ * ---------------------------------------------------------------------------
+ * Programme      -> "ALGO" ID [ZoneGlobale] (FonctDef | ProcDef)* DefGlitch EOF
+ * ZoneGlobale    -> "VARGLOB" "DEBUT" (Declaration)+ "VARGLOB" "FIN"
+ * FonctDef       -> "FONCTION" ID "ENTR" [Parametres] "SORTIE" Type
+ *                   "DEBUT" Corps "RETOURNER" Expression "FIN"
+ * ProcDef        -> "PROCEDURE" ID "ENTR" [Parametres] "DEBUT" Corps "FIN"
+ * DefGlitch      -> "GLITCH" "DEBUT" Corps "FIN"
+ * Parametres     -> Param ("," Param)*
+ * Param          -> Type ID
+ * Corps          -> ("VAR" Declaration)* (Instruction)*
+ * Declaration    -> Type ID ("," ID)* ";"
+ * Type           -> "Entier" | "Reel" | "Booleen" | "Chaine"
+ *
+ * Instruction    -> Affectation | AppelProcedure          (LOOKAHEAD 2)
+ *                 | Lecture | Affichage | Si | TantQue | Pour
+ * Bloc           -> (Instruction)+
+ * Affectation    -> ID ":" Expression ";"
+ * AppelProcedure -> ID "(" [Arguments] ")" ";"
+ * Lecture        -> ("LIRE_ENTIER"|"LIRE_REEL"|"LIRE_BOOLEEN"|"LIRE_CHAINE")
+ *                   "(" ID ")" ";"
+ * Affichage      -> ("AFFICHE_ENTIER"|"AFFICHE_REEL"|"AFFICHE_BOOLEEN"
+ *                   |"AFFICHE_CHAINE") "(" Expression ")" ";"
+ * Si             -> "SI" Expression "ALORS" Bloc ["SINON" Bloc] "FIN"
+ * TantQue        -> "TANTQUE" Expression "FAIRE" Bloc "FIN"
+ * Pour           -> "POUR" ID "DE" Expression "A" Expression "FAIRE" Bloc "FIN"
+ *
+ * Expression     -> ExprOu
+ * ExprOu         -> ExprEt ("OU" ExprEt)*
+ * ExprEt         -> ExprNon ("ET" ExprNon)*
+ * ExprNon        -> "NON" ExprNon | Comparaison
+ * Comparaison    -> ExprAdd [OpComp ExprAdd]           (non associative)
+ * OpComp         -> "==" | "<>" | "<=" | ">=" | "<" | ">"
+ * ExprAdd        -> ExprMul (("+" | "-") ExprMul)*
+ * ExprMul        -> ExprUnaire (("*" | "/" | "div" | "mod") ExprUnaire)*
+ * ExprUnaire     -> "-" ExprUnaire | Primaire
+ * Primaire       -> CST_ENTIER | CST_REEL | CST_CHAINE | "vrai" | "faux"
+ *                 | "(" Expression ")"
+ *                 | Appel | ID                           (LOOKAHEAD 2)
+ * Appel          -> ID "(" [Arguments] ")"
+ * Arguments      -> Expression ("," Expression)*
+ *
+ * Choix de conception :
+ *  - RETOURNER n'apparaît qu'une fois, à la fin d'une fonction.
+ *  - "A", "DE", "div", "mod", "vrai", "faux" sont des mots réservés.
+ * ---------------------------------------------------------------------------
+ */
+
+
+options {
+  STATIC            = false;  // le parseur est un objet : new Glitch(...)
+  UNICODE_INPUT     = true;   // accents dans les chaînes et commentaires (UTF-8)
+  LOOKAHEAD         = 1;      // LL(1) (valeur par défaut, écrite pour la lisibilité)
+  NODE_DEFAULT_VOID = true;   // pas de noeud sauf annotation explicite
+}
+
+PARSER_BEGIN(Glitch)
+
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.InputStream;
+
+public class Glitch {
+
+  public static void main(String[] args) {
+    if (args.length > 1) {
+      System.out.println("Usage : java Glitch [fichier.glitch]");
+      System.exit(1);
+    }
+
+    // 1. Source : le fichier donné en argument, sinon l'entrée standard.
+    InputStream entree = System.in;
+    if (args.length == 1) {
+      System.out.println("Analyse du fichier : " + args[0]);
+      try {
+        entree = new FileInputStream(args[0]);
+      } catch (FileNotFoundException e) {
+        System.out.println("Fichier introuvable : " + args[0]);
+        System.exit(1);
+      }
+    } else {
+      System.out.println("Lecture du programme sur l'entrée standard...");
+    }
+
+    // 2. Analyse : Programme() est la règle de départ, elle renvoie la racine.
+    Glitch parser = new Glitch(entree, "UTF-8");
+    try {
+      SimpleNode racine = parser.Programme();
+      System.out.println("Analyse syntaxique OK");
+      afficherArbre(racine, "");
+    } catch (ParseException e) {
+      // 3. Erreur : currentToken = dernier token accepté ; .next = celui qui bloque.
+      Token fautif = e.currentToken.next;
+      if (fautif.kind == INCONNU) {
+        // INCONNU attrape tout caractère hors du langage : erreur lexicale.
+        System.out.println("Erreur lexicale : caractère inattendu '" + fautif.image
+            + "' " + position(fautif));
+      } else if (fautif.kind == EOF) {
+        System.out.println("Erreur syntaxique : fin de fichier inattendue " + position(fautif));
+      } else {
+        System.out.println("Erreur syntaxique : « " + fautif.image + " » inattendu "
+            + position(fautif));
+      }
+      System.exit(1);
+    } catch (TokenMgrError e) {
+      // Filet de sécurité : grâce au token INCONNU, ce cas ne devrait jamais arriver.
+      System.out.println("Erreur lexicale : " + e.getMessage());
+      System.exit(1);
+    }
+  }
+
+  /** Position d'un token, pour les messages d'erreur. */
+  static String position(Token t) {
+    return "ligne " + t.beginLine + ", colonne " + t.beginColumn;
+  }
+
+  /** Affiche l'arbre avec la valeur des noeuds (noms, constantes, types...). */
+  static void afficherArbre(SimpleNode n, String indent) {
+    Object v = n.jjtGetValue();
+    System.out.println(indent + n + (v != null ? " [" + v + "]" : ""));
+    for (int i = 0; i < n.jjtGetNumChildren(); i++) {
+      afficherArbre((SimpleNode) n.jjtGetChild(i), indent + "  ");
+    }
+  }
+}
+
+PARSER_END(Glitch)
+
+
+/* ============================ 1. LEXIQUE ============================ */
+
+// Ignorés : blancs et commentaires.
+SKIP :
+{
+  " " | "\t" | "\n" | "\r" | "\f"
+| < COMMENTAIRE_LIGNE : "//" (~["\n", "\r"])* >
+| < COMMENTAIRE_BLOC  : "/*" (~["*"])* "*" ( "*" | ~["*", "/"] (~["*"])* "*" )* "/" >
+}
+
+// Mots-clés : déclarés AVANT ID, donc "Entier" est un mot-clé et pas un ID.
+TOKEN :
+{
+  < ALGO            : "ALGO" >
+| < VARGLOB         : "VARGLOB" >
+| < FONCTION        : "FONCTION" >
+| < PROCEDURE       : "PROCEDURE" >
+| < ENTR            : "ENTR" >
+| < SORTIE          : "SORTIE" >
+| < DEBUT           : "DEBUT" >
+| < FIN             : "FIN" >
+| < VAR             : "VAR" >
+| < GLITCH          : "GLITCH" >
+| < RETOURNER       : "RETOURNER" >
+| < SI              : "SI" >
+| < ALORS           : "ALORS" >
+| < SINON           : "SINON" >
+| < TANTQUE         : "TANTQUE" >
+| < POUR            : "POUR" >
+| < DE              : "DE" >
+| < A               : "A" >
+| < FAIRE           : "FAIRE" >
+| < LIRE_ENTIER     : "LIRE_ENTIER" >
+| < LIRE_REEL       : "LIRE_REEL" >
+| < LIRE_BOOLEEN    : "LIRE_BOOLEEN" >
+| < LIRE_CHAINE     : "LIRE_CHAINE" >
+| < AFFICHE_ENTIER  : "AFFICHE_ENTIER" >
+| < AFFICHE_REEL    : "AFFICHE_REEL" >
+| < AFFICHE_BOOLEEN : "AFFICHE_BOOLEEN" >
+| < AFFICHE_CHAINE  : "AFFICHE_CHAINE" >
+| < T_ENTIER        : "Entier" >
+| < T_REEL          : "Reel" >
+| < T_BOOLEEN       : "Booleen" >
+| < T_CHAINE        : "Chaine" >
+| < ET              : "ET" >
+| < OU              : "OU" >
+| < NON             : "NON" >
+| < DIV             : "div" >
+| < MOD             : "mod" >
+| < VRAI            : "vrai" >
+| < FAUX            : "faux" >
+}
+
+TOKEN :
+{
+  < AFFECT  : ":" >
+| < VIRGULE : "," >
+| < PV      : ";" >
+| < PAR_O   : "(" >
+| < PAR_F   : ")" >
+| < PLUS    : "+" >
+| < MOINS   : "-" >
+| < FOIS    : "*" >
+| < DIVISE  : "/" >
+| < EGAL    : "==" >
+| < DIFF    : "<>" >
+| < INF_EG  : "<=" >
+| < SUP_EG  : ">=" >
+| < INF     : "<" >
+| < SUP     : ">" >
+}
+
+TOKEN :
+{
+  < CST_REEL   : (<CHIFFRE>)+ "." (<CHIFFRE>)+ >
+| < CST_ENTIER : (<CHIFFRE>)+ >
+| < CST_CHAINE : "\"" (~["\"", "\n", "\r"])* "\"" >
+| < ID         : <LETTRE> (<LETTRE> | <CHIFFRE> | "_")* >
+| < #LETTRE    : ["a"-"z", "A"-"Z"] >
+| < #CHIFFRE   : ["0"-"9"] >
+}
+
+// En dernier : attrape tout caractère qu'aucune autre règle ne reconnaît,
+// pour que main l'affiche comme erreur lexicale avec sa position.
+TOKEN : { < INCONNU : ~[] > }
+
+
+/* ================== 2. STRUCTURE DU PROGRAMME ================== */
+
+SimpleNode Programme() #Programme : {}
+{
+  <ALGO> Id()
+  [ ZoneGlobale() ]
+  ( FonctDef() | ProcDef() )*
+  DefGlitch()
+  <EOF>
+  { return jjtThis; }
+}
+
+void ZoneGlobale() #ZoneGlobale : {}
+{
+  <VARGLOB> <DEBUT> ( Declaration() )+ <VARGLOB> <FIN>
+}
+
+// enfants : Id, [Parametres], Type, Corps, Retour
+void FonctDef() #FonctDef : {}
+{
+  <FONCTION> Id()
+  <ENTR> [ Parametres() ]
+  <SORTIE> Type()
+  <DEBUT>
+    Corps()
+    <RETOURNER> Expression() #Retour(1)
+  <FIN>
+}
+
+// enfants : Id, [Parametres], Corps
+void ProcDef() #ProcDef : {}
+{
+  <PROCEDURE> Id()
+  <ENTR> [ Parametres() ]
+  <DEBUT> Corps() <FIN>
+}
+
+void DefGlitch() #DefGlitch : {}
+{
+  <GLITCH> <DEBUT> Corps() <FIN>
+}
+
+void Parametres() #Parametres : {}
+{
+  Param() ( <VIRGULE> Param() )*
+}
+
+// enfants : Type, Id
+void Param() #Param : {}
+{
+  Type() Id()
+}
+
+
+/* ================== 3. CORPS ET DECLARATIONS ================== */
+
+// enfants : Declaration*, puis instructions
+void Corps() #Corps : {}
+{
+  ( <VAR> Declaration() )*
+  ( Instruction() )*
+}
+
+// enfants : Type, Id, Id, ...
+void Declaration() #Declaration : {}
+{
+  Type() Id() ( <VIRGULE> Id() )* <PV>
+}
+
+void Type() #Type : { Token t; }
+{
+  ( t=<T_ENTIER> | t=<T_REEL> | t=<T_BOOLEEN> | t=<T_CHAINE> )
+  { jjtThis.jjtSetValue(t.image); }
+}
+
+void Id() #Id : { Token t; }
+{
+  t=<ID> { jjtThis.jjtSetValue(t.image); }
+}
+
+
+/* ====================== 4. INSTRUCTIONS ====================== */
+
+// Affectation et AppelProcedure commencent toutes deux par un ID :
+// LOOKAHEAD(2) regarde le 2e token (":" -> affectation, "(" -> appel).
+void Instruction() : {}
+{
+  LOOKAHEAD(2) Affectation()
+| AppelProcedure()
+| Lecture()
+| Affichage()
+| Si()
+| TantQue()
+| Pour()
+}
+
+// au moins une instruction (Corps, lui, peut être vide)
+void Bloc() #Bloc : {}
+{
+  ( Instruction() )+
+}
+
+// enfants : Id, Expression
+void Affectation() #Affectation : {}
+{
+  Id() <AFFECT> Expression() <PV>
+}
+
+// enfants : Id, [Arguments]
+void AppelProcedure() #AppelProcedure : {}
+{
+  Id() <PAR_O> [ Arguments() ] <PAR_F> <PV>
+}
+
+// valeur : "LIRE_xxx" ; enfant : Id
+void Lecture() #Lecture : { Token t; }
+{
+  ( t=<LIRE_ENTIER> | t=<LIRE_REEL> | t=<LIRE_BOOLEEN> | t=<LIRE_CHAINE> )
+  <PAR_O> Id() <PAR_F> <PV>
+  { jjtThis.jjtSetValue(t.image); }
+}
+
+// valeur : "AFFICHE_xxx" ; enfant : Expression
+void Affichage() #Affichage : { Token t; }
+{
+  ( t=<AFFICHE_ENTIER> | t=<AFFICHE_REEL> | t=<AFFICHE_BOOLEEN> | t=<AFFICHE_CHAINE> )
+  <PAR_O> Expression() <PAR_F> <PV>
+  { jjtThis.jjtSetValue(t.image); }
+}
+
+// enfants : condition, Bloc (alors), [Bloc (sinon)]
+void Si() #Si : {}
+{
+  <SI> Expression() <ALORS> Bloc()
+  [ <SINON> Bloc() ]
+  <FIN>
+}
+
+// enfants : condition, Bloc
+void TantQue() #TantQue : {}
+{
+  <TANTQUE> Expression() <FAIRE> Bloc() <FIN>
+}
+
+// enfants : Id, début, fin, Bloc
+void Pour() #Pour : {}
+{
+  <POUR> Id() <DE> Expression() <A> Expression() <FAIRE> Bloc() <FIN>
+}
+
+
+/* ====================== 5. EXPRESSIONS ====================== */
+
+void Expression() : {}
+{
+  ExprOu()
+}
+
+void ExprOu() : {}
+{
+  ExprEt() ( <OU> ExprEt() #Ou(2) )*
+}
+
+void ExprEt() : {}
+{
+  ExprNon() ( <ET> ExprNon() #Et(2) )*
+}
+
+void ExprNon() : {}
+{
+  <NON> ExprNon() #Non(1)
+| Comparaison()
+}
+
+void Comparaison() : {}
+{
+  ExprAdd()
+  [   <EGAL>   ExprAdd() #Egal(2)
+    | <DIFF>   ExprAdd() #Diff(2)
+    | <INF_EG> ExprAdd() #InfEg(2)
+    | <SUP_EG> ExprAdd() #SupEg(2)
+    | <INF>    ExprAdd() #Inf(2)
+    | <SUP>    ExprAdd() #Sup(2)
+  ]
+}
+
+void ExprAdd() : {}
+{
+  ExprMul()
+  ( <PLUS>  ExprMul() #Add(2)
+  | <MOINS> ExprMul() #Sub(2)
+  )*
+}
+
+void ExprMul() : {}
+{
+  ExprUnaire()
+  ( <FOIS>   ExprUnaire() #Mul(2)
+  | <DIVISE> ExprUnaire() #Div(2)
+  | <DIV>    ExprUnaire() #DivEnt(2)
+  | <MOD>    ExprUnaire() #Mod(2)
+  )*
+}
+
+void ExprUnaire() : {}
+{
+  <MOINS> ExprUnaire() #Neg(1)
+| Primaire()
+}
+
+void Primaire() : {}
+{
+  Entier()
+| Reel()
+| Chaine()
+| Vrai()
+| Faux()
+| <PAR_O> Expression() <PAR_F>
+| LOOKAHEAD(2) Appel()
+| Variable()
+}
+
+void Entier() #Entier : { Token t; }
+{ t=<CST_ENTIER> { jjtThis.jjtSetValue(t.image); } }
+
+void Reel() #Reel : { Token t; }
+{ t=<CST_REEL> { jjtThis.jjtSetValue(t.image); } }
+
+void Chaine() #Chaine : { Token t; }
+{ t=<CST_CHAINE> { jjtThis.jjtSetValue(t.image); } }
+
+void Vrai() #Vrai : {}
+{ <VRAI> }
+
+void Faux() #Faux : {}
+{ <FAUX> }
+
+void Variable() #Variable : { Token t; }
+{ t=<ID> { jjtThis.jjtSetValue(t.image); } }
+
+// enfants : Id, [Arguments]
+void Appel() #Appel : {}
+{
+  Id() <PAR_O> [ Arguments() ] <PAR_F>
+}
+
+void Arguments() #Arguments : {}
+{
+  Expression() ( <VIRGULE> Expression() )*
+}
